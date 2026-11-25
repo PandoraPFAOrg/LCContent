@@ -10,6 +10,10 @@
 
 #include "Pandora/Algorithm.h"
 
+#include <map>
+#include <string>
+#include <utility>
+
 #include <string>
 
 namespace lc_content {
@@ -103,14 +107,24 @@ private:
   float GetBIBEnergyDensityCut(const pandora::CaloHit* const pCaloHit) const;
 
   /**
-   *  @brief  Load per-pseudolayer BIB energy density cuts from a text file with lines of
-   *          "pseudoLayer cutEnergyDensity" ('#' starts a comment); layers not listed get 0.
-   *          An empty file name leaves the cuts empty (that subdetector/region is disabled).
+   *  @brief  Load the per-pseudolayer BIB energy density cut tables from a text file. Each non-comment
+   *          line reads "hitType region pseudoLayer cut", with hitType one of ECAL/HCAL, region one of
+   *          BARREL/ENDCAP and cut in GeV/mm^2/layer ('#' starts a comment). A (hitType, region) pair
+   *          with no lines has no table and is never flagged; layers not listed get 0. Unknown hitType or
+   *          region tokens and negative pseudolayers are errors. If BIBCutsHitTypes is set, only the
+   *          tables of the listed hit types are kept; listing a hit type with no table is an error.
    *
    *  @param  fileName the cuts file name
-   *  @param  cuts the vector to fill, indexed by pseudolayer
    */
-  pandora::StatusCode LoadBIBCuts(const std::string& fileName, pandora::FloatVector& cuts) const;
+  pandora::StatusCode LoadBIBCuts(const std::string& fileName);
+
+  /**
+   *  @brief  Check that the calo hits can carry the possible BIB flag, i.e. were created through the
+   *          LCCaloHitFactory, when BIB flagging is configured
+   *
+   *  @param  pCaloHitList the calo hit list
+   */
+  pandora::StatusCode CheckBIBFlagSupport(const pandora::CaloHitList* const pCaloHitList) const;
 
   pandora::StatusCode ReadSettings(const pandora::TiXmlHandle xmlHandle);
 
@@ -136,19 +150,14 @@ private:
                                  ///< (XML value BIBCutDistance is in mm)
   float m_bibSearchSafetyFactor; ///< Safety factor, applied to BIB cut distance, to define kd-tree search region
 
-  std::string m_bibCutsFileECalBarrel; ///< Per-pseudolayer BIB cuts file, ECAL barrel (empty = disabled)
-  std::string m_bibCutsFileECalEndcap; ///< Per-pseudolayer BIB cuts file, ECAL endcap (empty = disabled)
-  std::string m_bibCutsFileHCalBarrel; ///< Per-pseudolayer BIB cuts file, HCAL barrel (empty = disabled)
-  std::string m_bibCutsFileHCalEndcap; ///< Per-pseudolayer BIB cuts file, HCAL endcap (empty = disabled)
-  pandora::FloatVector
-      m_bibCutsECalBarrel; ///< BIB energy density cuts vs pseudolayer, ECAL barrel, units GeV/mm^2/layer
-  pandora::FloatVector
-      m_bibCutsECalEndcap; ///< BIB energy density cuts vs pseudolayer, ECAL endcap, units GeV/mm^2/layer
-  pandora::FloatVector
-      m_bibCutsHCalBarrel; ///< BIB energy density cuts vs pseudolayer, HCAL barrel, units GeV/mm^2/layer
-  pandora::FloatVector
-      m_bibCutsHCalEndcap; ///< BIB energy density cuts vs pseudolayer, HCAL endcap, units GeV/mm^2/layer
+  typedef std::pair<pandora::HitType, pandora::HitRegion> BIBCutsKey;
+  typedef std::map<BIBCutsKey, pandora::FloatVector> BIBCutsMap;
 
+  std::string m_bibCutsFile;               ///< BIB energy density cuts file, all subdetectors (empty = disabled)
+  pandora::StringVector m_bibCutsHitTypes; ///< Hit types (ECAL/HCAL) whose cut tables are used; empty = all in file
+  BIBCutsMap m_bibCuts; ///< BIB energy density cuts vs pseudolayer per (hit type, region), units GeV/mm^2/layer
+
+  bool m_bibFlaggingEnabled;   ///< Whether any BIB cut table or the timing cut is configured
   bool m_bibTimingCutEnabled;  ///< Whether to also flag hits with a time outside the BIB timing window
   float m_bibTimingWindowLow;  ///< Lower edge of the accepted hit time window, units ns
   float m_bibTimingWindowHigh; ///< Upper edge of the accepted hit time window, units ns

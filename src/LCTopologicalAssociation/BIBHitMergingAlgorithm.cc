@@ -25,8 +25,7 @@ namespace lc_content {
 BIBHitMergingAlgorithm::BIBHitMergingAlgorithm()
     : m_shouldUseCurrentClusterList(true), m_minHostClusterEnergy(2.f), m_maxRecombinationDistance(50.f),
       m_minClusterNeighbours(2), m_neighbourNLayers(2), m_neighbourCutDistanceSquared(25.f * 25.f),
-      m_neighbourMaxSeparationSquared(1000.f * 1000.f), m_searchSafetyFactor(2.5f), m_layerSpanTolerance(2),
-      m_timingCutEnabled(false), m_maxTimeDifference(1.f) {}
+      m_searchSafetyFactor(2.5f), m_layerSpanTolerance(2), m_timingCutEnabled(false), m_maxTimeDifference(1.f) {}
 
 //------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -58,11 +57,11 @@ StatusCode BIBHitMergingAlgorithm::Run() {
   std::vector<const Cluster*> hosts;
   std::vector<unsigned int> hostInnerLayer, hostOuterLayer;
   FloatVector hostMeanTime;
-  std::vector<HitKDNode3D> memberNodes;
-  std::array<float, 3> minpos{
-      {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()}};
-  std::array<float, 3> maxpos{{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
-                               std::numeric_limits<float>::lowest()}};
+  std::vector<HitKDNode4D> memberNodes;
+  std::array<float, 4> minpos{{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+                               std::numeric_limits<float>::max(), std::numeric_limits<float>::max()}};
+  std::array<float, 4> maxpos{{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
+                               std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()}};
 
   for (const auto* pCluster : clusterList) {
     if (NULL == pCluster)
@@ -82,7 +81,9 @@ StatusCode BIBHitMergingAlgorithm::Run() {
     for (const auto& layerEntry : orderedCaloHitList) {
       for (const CaloHit* const pMemberHit : *layerEntry.second) {
         const CartesianVector& position(pMemberHit->GetPositionVector());
-        memberNodes.emplace_back(HitAndHost(pMemberHit, hostIndex), position.GetX(), position.GetY(), position.GetZ());
+        const float layer(static_cast<float>(pMemberHit->GetPseudoLayer()));
+        memberNodes.emplace_back(HitAndHost(pMemberHit, hostIndex), position.GetX(), position.GetY(), position.GetZ(),
+                                 layer);
 
         timeEnergySum += pMemberHit->GetTime() * pMemberHit->GetElectromagneticEnergy();
         energySum += pMemberHit->GetElectromagneticEnergy();
@@ -93,6 +94,8 @@ StatusCode BIBHitMergingAlgorithm::Run() {
         maxpos[0] = std::max(position.GetX(), maxpos[0]);
         maxpos[1] = std::max(position.GetY(), maxpos[1]);
         maxpos[2] = std::max(position.GetZ(), maxpos[2]);
+        minpos[3] = std::min(layer, minpos[3]);
+        maxpos[3] = std::max(layer, maxpos[3]);
       }
     }
 
@@ -102,8 +105,9 @@ StatusCode BIBHitMergingAlgorithm::Run() {
   if (memberNodes.empty())
     return STATUS_CODE_SUCCESS;
 
-  HitKDTree3D membersKdTree;
-  KDTreeCube membersBoundingRegion(minpos[0], maxpos[0], minpos[1], maxpos[1], minpos[2], maxpos[2]);
+  HitKDTree4D membersKdTree;
+  KDTreeTesseract membersBoundingRegion(minpos[0], maxpos[0], minpos[1], maxpos[1], minpos[2], maxpos[2], minpos[3],
+                                        maxpos[3]);
   membersKdTree.build(memberNodes, membersBoundingRegion);
 
   // Loop over the available flagged hits and attach each to the host cluster it is
@@ -112,8 +116,11 @@ StatusCode BIBHitMergingAlgorithm::Run() {
   const CaloHitList* pCaloHitList = NULL;
   PANDORA_RETURN_RESULT_IF(STATUS_CODE_SUCCESS, !=, PandoraContentApi::GetCurrentList(*this, pCaloHitList));
 
-  const float searchDistance(m_searchSafetyFactor * std::sqrt(m_neighbourCutDistanceSquared));
-  std::vector<HitKDNode3D> found;
+  // Search region: wide enough for every distance parameter, so none is truncated by it
+  const float searchDistance(
+      std::max(m_searchSafetyFactor * std::sqrt(m_neighbourCutDistanceSquared), m_maxRecombinationDistance));
+  const float layerHalfWindow(static_cast<float>(m_neighbourNLayers) + 0.5f);
+  std::vector<HitKDNode4D> found;
 
   for (const CaloHit* const pCaloHit : *pCaloHitList) {
     if (!IsPossibleBIB(pCaloHit) || !PandoraContentApi::IsAvailable(*this, pCaloHit))
@@ -124,13 +131,19 @@ StatusCode BIBHitMergingAlgorithm::Run() {
     const unsigned int pseudoLayer(pCaloHit->GetPseudoLayer());
 
     found.clear();
-    KDTreeCube searchRegion = build_3d_kd_search_region(pCaloHit, searchDistance, searchDistance, searchDistance);
+    const float layer(static_cast<float>(pseudoLayer));
+    KDTreeTesseract searchRegion(positionVector.GetX() - searchDistance, positionVector.GetX() + searchDistance,
+                                 positionVector.GetY() - searchDistance, positionVector.GetY() + searchDistance,
+                                 positionVector.GetZ() - searchDistance, positionVector.GetZ() + searchDistance,
+                                 layer - layerHalfWindow, layer + layerHalfWindow);
     membersKdTree.search(searchRegion, found);
 
     if (found.empty())
       continue;
 
-    // Count cylinder neighbours and track the nearest member hit, per candidate host
+    // Count cylinder neighbours and track the nearest member hit, per candidate host. Every
+    // host with a member hit in the search region gets an entry (possibly with zero
+    // neighbours), so MinClusterNeighbours = 0 genuinely disables the neighbour requirement.
     std::map<unsigned int, unsigned int> neighbourCounts;
     std::map<unsigned int, float> minDistanceSquareds;
 
@@ -148,18 +161,16 @@ StatusCode BIBHitMergingAlgorithm::Run() {
       const CartesianVector positionDifference(positionVector - pMemberHit->GetPositionVector());
       const float separationSquared(positionDifference.GetMagnitudeSquared());
 
-      if (separationSquared > m_neighbourMaxSeparationSquared)
-        continue;
-
       std::map<unsigned int, float>::iterator distIter(minDistanceSquareds.find(hostIndex));
 
       if ((minDistanceSquareds.end() == distIter) || (separationSquared < distIter->second))
         minDistanceSquareds[hostIndex] = separationSquared;
 
+      unsigned int& neighbourCount(neighbourCounts[hostIndex]);
       const CartesianVector crossProduct(positionVector.GetCrossProduct(positionDifference));
 
       if ((crossProduct.GetMagnitudeSquared() / positionMagnitudeSquared) < m_neighbourCutDistanceSquared)
-        ++neighbourCounts[hostIndex];
+        ++neighbourCount;
     }
 
     // Best host: most cylinder neighbours, ties broken by nearest member hit
@@ -228,11 +239,6 @@ StatusCode BIBHitMergingAlgorithm::ReadSettings(const TiXmlHandle xmlHandle) {
   PANDORA_RETURN_RESULT_IF_AND_IF(STATUS_CODE_SUCCESS, STATUS_CODE_NOT_FOUND, !=,
                                   XmlHelper::ReadValue(xmlHandle, "NeighbourCutDistance", neighbourCutDistance));
   m_neighbourCutDistanceSquared = neighbourCutDistance * neighbourCutDistance;
-
-  float neighbourMaxSeparation(std::sqrt(m_neighbourMaxSeparationSquared));
-  PANDORA_RETURN_RESULT_IF_AND_IF(STATUS_CODE_SUCCESS, STATUS_CODE_NOT_FOUND, !=,
-                                  XmlHelper::ReadValue(xmlHandle, "NeighbourMaxSeparation", neighbourMaxSeparation));
-  m_neighbourMaxSeparationSquared = neighbourMaxSeparation * neighbourMaxSeparation;
 
   PANDORA_RETURN_RESULT_IF_AND_IF(STATUS_CODE_SUCCESS, STATUS_CODE_NOT_FOUND, !=,
                                   XmlHelper::ReadValue(xmlHandle, "SearchSafetyFactor", m_searchSafetyFactor));
