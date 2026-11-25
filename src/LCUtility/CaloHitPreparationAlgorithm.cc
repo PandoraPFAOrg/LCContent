@@ -280,7 +280,6 @@ float CaloHitPreparationAlgorithm::BIBSumNearbyEnergy(unsigned int searchLayer, 
   float nearbyEnergy = 0.f;
 
   // construct the kd tree search
-  CaloHitList nearby_hits;
   const float searchDistance(m_bibSearchSafetyFactor * std::sqrt(m_bibCutDistanceSquared));
   KDTreeTesseract searchRegionHits =
       build_4d_kd_search_region(pCaloHit, searchDistance, searchDistance, searchDistance, searchLayer);
@@ -288,24 +287,22 @@ float CaloHitPreparationAlgorithm::BIBSumNearbyEnergy(unsigned int searchLayer, 
   std::vector<HitKDNode4D> found;
   m_hitsKdTree4D->search(searchRegionHits, found);
 
-  for (const auto& hit : found) {
-    nearby_hits.push_back(hit.data);
-  }
+  for (const auto& node : found) {
+    const CaloHit* const pNearbyHit = node.data;
 
-  for (CaloHitList::const_iterator iter = nearby_hits.begin(), iterEnd = nearby_hits.end(); iter != iterEnd; ++iter) {
     // The hit's own energy is deliberately excluded: including it lets the most
     // energetic BIB hits lift themselves above the cut, notably weakening the veto
-    if (pCaloHit == *iter)
+    if (pCaloHit == pNearbyHit)
       continue;
 
-    const CartesianVector positionDifference(positionVector - (*iter)->GetPositionVector());
+    const CartesianVector positionDifference(positionVector - pNearbyHit->GetPositionVector());
     const CartesianVector crossProduct(positionVector.GetCrossProduct(positionDifference));
 
     if (positionDifference.GetMagnitudeSquared() > m_bibCaloHitMaxSeparationSquared)
       continue;
 
     if ((crossProduct.GetMagnitudeSquared() / positionMagnitudeSquared) < m_bibCutDistanceSquared)
-      nearbyEnergy += (*iter)->GetElectromagneticEnergy();
+      nearbyEnergy += pNearbyHit->GetElectromagneticEnergy();
   }
 
   return nearbyEnergy;
@@ -354,16 +351,24 @@ StatusCode CaloHitPreparationAlgorithm::LoadBIBCuts(const std::string& fileName,
       line.resize(comment);
 
     std::istringstream parser(line);
-    unsigned int pseudoLayer(0);
+    int pseudoLayer(0);
     float cut(0.f);
 
     if (!(parser >> pseudoLayer >> cut))
       continue;
 
-    if (cuts.size() <= pseudoLayer)
-      cuts.resize(pseudoLayer + 1, 0.f);
+    if (pseudoLayer < 0) {
+      std::cout << "CaloHitPreparationAlgorithm: ignoring negative pseudolayer " << pseudoLayer << " in BIB cuts file "
+                << fileName << std::endl;
+      continue;
+    }
 
-    cuts[pseudoLayer] = cut;
+    const std::size_t layerIndex(static_cast<std::size_t>(pseudoLayer));
+
+    if (cuts.size() <= layerIndex)
+      cuts.resize(layerIndex + 1, 0.f);
+
+    cuts[layerIndex] = cut;
   }
 
   return STATUS_CODE_SUCCESS;

@@ -41,15 +41,13 @@ StatusCode BIBHitMergingAlgorithm::Run() {
     clusterList.insert(clusterList.end(), pClusterList->begin(), pClusterList->end());
   }
 
-  for (StringVector::const_iterator iter = m_additionalClusterListNames.begin(),
-                                    iterEnd = m_additionalClusterListNames.end();
-       iter != iterEnd; ++iter) {
+  for (const auto& name : m_additionalClusterListNames) {
     const ClusterList* pClusterList = NULL;
 
-    if (STATUS_CODE_SUCCESS == PandoraContentApi::GetList(*this, *iter, pClusterList)) {
+    if (STATUS_CODE_SUCCESS == PandoraContentApi::GetList(*this, name, pClusterList)) {
       clusterList.insert(clusterList.end(), pClusterList->begin(), pClusterList->end());
     } else {
-      std::cout << "BIBHitMergingAlgorithm: Failed to obtain cluster list " << *iter << std::endl;
+      std::cout << "BIBHitMergingAlgorithm: Failed to obtain cluster list " << name << std::endl;
     }
   }
 
@@ -61,12 +59,12 @@ StatusCode BIBHitMergingAlgorithm::Run() {
   std::vector<unsigned int> hostInnerLayer, hostOuterLayer;
   FloatVector hostMeanTime;
   std::vector<HitKDNode3D> memberNodes;
-  std::array<float, 3> minpos{{0.f, 0.f, 0.f}}, maxpos{{0.f, 0.f, 0.f}};
+  std::array<float, 3> minpos{
+      {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()}};
+  std::array<float, 3> maxpos{{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(),
+                               std::numeric_limits<float>::lowest()}};
 
-  for (ClusterList::const_iterator iterJ = clusterList.begin(), iterJEnd = clusterList.end(); iterJ != iterJEnd;
-       ++iterJ) {
-    const Cluster* const pCluster = *iterJ;
-
+  for (const auto* pCluster : clusterList) {
     if (NULL == pCluster)
       continue;
 
@@ -81,32 +79,20 @@ StatusCode BIBHitMergingAlgorithm::Run() {
     float timeEnergySum(0.f), energySum(0.f);
     const OrderedCaloHitList& orderedCaloHitList(pCluster->GetOrderedCaloHitList());
 
-    for (OrderedCaloHitList::const_iterator iter = orderedCaloHitList.begin(), iterEnd = orderedCaloHitList.end();
-         iter != iterEnd; ++iter) {
-      for (CaloHitList::const_iterator hitIter = iter->second->begin(), hitIterEnd = iter->second->end();
-           hitIter != hitIterEnd; ++hitIter) {
-        const CaloHit* const pMemberHit = *hitIter;
+    for (const auto& layerEntry : orderedCaloHitList) {
+      for (const CaloHit* const pMemberHit : *layerEntry.second) {
         const CartesianVector& position(pMemberHit->GetPositionVector());
         memberNodes.emplace_back(HitAndHost(pMemberHit, hostIndex), position.GetX(), position.GetY(), position.GetZ());
 
         timeEnergySum += pMemberHit->GetTime() * pMemberHit->GetElectromagneticEnergy();
         energySum += pMemberHit->GetElectromagneticEnergy();
 
-        if (1 == memberNodes.size()) {
-          minpos[0] = position.GetX();
-          minpos[1] = position.GetY();
-          minpos[2] = position.GetZ();
-          maxpos[0] = position.GetX();
-          maxpos[1] = position.GetY();
-          maxpos[2] = position.GetZ();
-        } else {
-          minpos[0] = std::min(position.GetX(), minpos[0]);
-          minpos[1] = std::min(position.GetY(), minpos[1]);
-          minpos[2] = std::min(position.GetZ(), minpos[2]);
-          maxpos[0] = std::max(position.GetX(), maxpos[0]);
-          maxpos[1] = std::max(position.GetY(), maxpos[1]);
-          maxpos[2] = std::max(position.GetZ(), maxpos[2]);
-        }
+        minpos[0] = std::min(position.GetX(), minpos[0]);
+        minpos[1] = std::min(position.GetY(), minpos[1]);
+        minpos[2] = std::min(position.GetZ(), minpos[2]);
+        maxpos[0] = std::max(position.GetX(), maxpos[0]);
+        maxpos[1] = std::max(position.GetY(), maxpos[1]);
+        maxpos[2] = std::max(position.GetZ(), maxpos[2]);
       }
     }
 
@@ -129,9 +115,7 @@ StatusCode BIBHitMergingAlgorithm::Run() {
   const float searchDistance(m_searchSafetyFactor * std::sqrt(m_neighbourCutDistanceSquared));
   std::vector<HitKDNode3D> found;
 
-  for (CaloHitList::const_iterator hitIterI = pCaloHitList->begin(); hitIterI != pCaloHitList->end(); ++hitIterI) {
-    const CaloHit* const pCaloHit = *hitIterI;
-
+  for (const CaloHit* const pCaloHit : *pCaloHitList) {
     if (!IsPossibleBIB(pCaloHit) || !PandoraContentApi::IsAvailable(*this, pCaloHit))
       continue;
 
@@ -150,10 +134,9 @@ StatusCode BIBHitMergingAlgorithm::Run() {
     std::map<unsigned int, unsigned int> neighbourCounts;
     std::map<unsigned int, float> minDistanceSquareds;
 
-    for (std::vector<HitKDNode3D>::const_iterator iterF = found.begin(), iterFEnd = found.end(); iterF != iterFEnd;
-         ++iterF) {
-      const CaloHit* const pMemberHit = iterF->data.first;
-      const unsigned int hostIndex(iterF->data.second);
+    for (const auto& node : found) {
+      const CaloHit* const pMemberHit = node.data.first;
+      const unsigned int hostIndex(node.data.second);
 
       const unsigned int memberLayer(pMemberHit->GetPseudoLayer());
       const unsigned int layerDifference((memberLayer > pseudoLayer) ? memberLayer - pseudoLayer
@@ -184,12 +167,7 @@ StatusCode BIBHitMergingAlgorithm::Run() {
     unsigned int bestNeighbourCount(0);
     float bestDistanceSquared(std::numeric_limits<float>::max());
 
-    for (std::map<unsigned int, unsigned int>::const_iterator iterC = neighbourCounts.begin(),
-                                                              iterCEnd = neighbourCounts.end();
-         iterC != iterCEnd; ++iterC) {
-      const unsigned int hostIndex(iterC->first);
-      const unsigned int neighbourCount(iterC->second);
-
+    for (const auto& [hostIndex, neighbourCount] : neighbourCounts) {
       if (neighbourCount < m_minClusterNeighbours)
         continue;
 

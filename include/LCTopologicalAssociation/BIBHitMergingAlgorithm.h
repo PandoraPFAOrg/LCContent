@@ -22,19 +22,29 @@ class KDTreeNodeInfoT;
 /**
  *  @brief  BIBHitMergingAlgorithm class
  *
- *  Controlled recovery of calo hits flagged isPossibleBIB: a flagged, available hit is
- *  re-attached (as an isolated hit) to a cluster only when it is locally continuous with
- *  that cluster - at least MinClusterNeighbours of the hit's neighbours (same transverse
- *  cylinder as the flag definition) are non-isolated member hits of the cluster - and the
- *  cluster is an eligible host (track-associated, or above MinHostClusterEnergy), the hit
- *  lies within the cluster's pseudolayer span (+- LayerSpanTolerance), and the nearest
- *  member hit is within MaxRecombinationDistance. Shower halo touches its shower and
- *  passes; BIB carpet hits near a cluster but not woven into it do not. Attached hits do
- *  not become members, so recovery cannot chain outward across the BIB carpet.
+ *  Controlled recovery of calo hits flagged isPossibleBIB. Each flagged, available hit is
+ *  re-attached (as an isolated hit) to at most one cluster, the "host". A cluster can host
+ *  the hit only if all of the following hold:
  *
- *  Optional timing gate (TimingCutEnabled, default off): additionally require the hit
- *  time to be within MaxTimeDifference of the host cluster's energy-weighted mean hit
- *  time. Intended to run after track-cluster association, so track matches are known.
+ *   - Host eligibility: the cluster has an associated track, or its hadronic energy is at
+ *     least MinHostClusterEnergy. This keeps small BIB-only clusters from acting as hosts.
+ *   - Local continuity: at least MinClusterNeighbours of the hit's neighbours are
+ *     non-isolated member hits of the cluster. A neighbour is a hit within
+ *     NeighbourCutDistance transversely (the same cylinder used to define the flag) and
+ *     within NeighbourNLayers pseudolayers. Shower halo is woven into its shower and
+ *     passes; BIB hits that merely lie near a cluster do not.
+ *   - Proximity: the nearest member hit of the cluster is within MaxRecombinationDistance.
+ *   - Depth: the hit's pseudolayer lies within the cluster's pseudolayer span, extended by
+ *     LayerSpanTolerance on each side.
+ *   - Timing (optional, TimingCutEnabled, default off): the hit time is within
+ *     MaxTimeDifference of the cluster's energy-weighted mean hit time.
+ *
+ *  If several clusters qualify, the one with the most neighbours wins, ties broken by the
+ *  nearest member hit. Attached hits become isolated hits of the host, not members, so a
+ *  recovered hit never helps a further hit qualify: recovery cannot chain outward across
+ *  the BIB carpet.
+ *
+ *  Intended to run after track-cluster association, so that track matches are known.
  */
 class BIBHitMergingAlgorithm : public pandora::Algorithm {
 public:
